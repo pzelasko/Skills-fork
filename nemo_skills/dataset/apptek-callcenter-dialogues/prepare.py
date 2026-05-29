@@ -57,7 +57,15 @@ ACCENT_CODES = (
 
 def _metadata_paths(data_dir: Path, accent_codes: Iterable[str]) -> list[Path]:
     """Return expected metadata paths for selected accents."""
-    return [data_dir / accent / "metadata.jsonl" for accent in accent_codes]
+    return [_metadata_path(data_dir, accent) for accent in accent_codes]
+
+
+def _metadata_path(data_dir: Path, accent_code: str) -> Path:
+    """Return the metadata path, supporting both old and current HF layouts."""
+    direct_path = data_dir / accent_code / "metadata.jsonl"
+    if direct_path.exists():
+        return direct_path
+    return data_dir / "test" / accent_code / "metadata.jsonl"
 
 
 def _metadata_complete(data_dir: Path, accent_codes: Iterable[str]) -> bool:
@@ -68,7 +76,7 @@ def _metadata_complete(data_dir: Path, accent_codes: Iterable[str]) -> bool:
 def _iter_metadata_rows(data_dir: Path, accent_codes: Iterable[str]) -> Iterable[tuple[str, dict]]:
     """Yield ``(accent_code, row)`` pairs from downloaded metadata files."""
     for accent_code in accent_codes:
-        metadata_path = data_dir / accent_code / "metadata.jsonl"
+        metadata_path = _metadata_path(data_dir, accent_code)
         with metadata_path.open(encoding="utf-8") as fin:
             for line in fin:
                 line = line.strip()
@@ -81,7 +89,10 @@ def _resolve_audio_path(data_dir: Path, accent_code: str, file_name: str) -> Pat
     direct_path = data_dir / file_name
     if direct_path.exists():
         return direct_path
-    return data_dir / accent_code / file_name
+    old_layout_path = data_dir / accent_code / file_name
+    if old_layout_path.exists():
+        return old_layout_path
+    return data_dir / "test" / accent_code / file_name
 
 
 def _audio_complete(data_dir: Path, accent_codes: Iterable[str]) -> bool:
@@ -103,9 +114,9 @@ def _allow_patterns(accent_codes: Iterable[str], with_audio: bool) -> list[str]:
     """
     patterns = ["README.md", "score.py", "word_mappings.py"]
     for accent_code in accent_codes:
-        patterns.append(f"{accent_code}/metadata.jsonl")
+        patterns.append(f"test/{accent_code}/metadata.jsonl")
         if with_audio:
-            patterns.append(f"{accent_code}/audio/*.wav")
+            patterns.append(f"test/{accent_code}/audio/*.wav")
     return patterns
 
 

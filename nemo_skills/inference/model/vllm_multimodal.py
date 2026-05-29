@@ -321,6 +321,14 @@ class VLLMMultimodalModel(VLLMModel):
         content = result["content"]
         if isinstance(content, str):
             result["content"] = [{"type": "text", "text": content}]
+        elif isinstance(content, dict):
+            if content.get("type") == "text" and "text" in content:
+                result["content"] = [content]
+            elif "text" in content:
+                text = content["text"]
+                result["content"] = [] if text is None else [{"type": "text", "text": str(text)}]
+            else:
+                raise TypeError(f"Unexpected content dict keys: {sorted(content)}")
         elif not isinstance(content, list):
             raise TypeError(f"Unexpected content type: {type(content)}")
 
@@ -433,6 +441,14 @@ class VLLMMultimodalModel(VLLMModel):
                     content = msg_copy["content"]
                     if isinstance(content, str):
                         text_content = [{"type": "text", "text": content}]
+                    elif isinstance(content, dict):
+                        if content.get("type") == "text" and "text" in content:
+                            text_content = [content]
+                        elif "text" in content:
+                            text = content["text"]
+                            text_content = [] if text is None else [{"type": "text", "text": str(text)}]
+                        else:
+                            raise TypeError(f"Unexpected content dict keys: {sorted(content)}")
                     else:
                         text_content = content
 

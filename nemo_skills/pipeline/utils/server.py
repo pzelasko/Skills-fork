@@ -13,13 +13,18 @@
 # limitations under the License.
 
 import logging
+import os
 import shlex
+import tempfile
 from enum import Enum
 
 from nemo_skills.pipeline.utils.mounts import check_if_mounted
 from nemo_skills.utils import get_logger_name, get_server_wait_cmd
 
 LOG = logging.getLogger(get_logger_name(__file__))
+
+_ALLOCATED_RANDOM_PORTS: set[int] = set()
+_SLURM_JOB_PORT_OFFSET = 0
 
 
 class SupportedServersSelfHosted(str, Enum):
@@ -45,7 +50,7 @@ class SupportedServers(str, Enum):
     generic = "generic"
 
 
-def get_free_port(exclude: list[int] | None = None, strategy: int | str = 5000) -> int:
+def get_free_port(exclude: list[int] | None = None, strategy: int | str = 5000) -> int | str:
     """Will return a free port on the host."""
     exclude = exclude or []
     if isinstance(strategy, int):
@@ -54,12 +59,53 @@ def get_free_port(exclude: list[int] | None = None, strategy: int | str = 5000) 
             port += 1
         return port
     elif strategy == "random":
+        import fcntl
         import random
 
-        port = random.randint(1024, 65535)
-        while port in exclude:
-            port = random.randint(1024, 65535)
-        return port
+        if os.getenv("NEMO_SKILLS_USE_SLURM_JOB_ID_PORTS") == "1":
+            global _SLURM_JOB_PORT_OFFSET
+
+            offset = _SLURM_JOB_PORT_OFFSET
+            _SLURM_JOB_PORT_OFFSET += 1
+            # Expanded inside the SLURM job, not at submit time. This keeps
+            # ports stable between the co-scheduled server and client, while
+            # making concurrent jobs on the same node overwhelmingly unlikely
+            # to collide.
+            return f"$((20000+(${{SLURM_JOB_ID:-0}}+{offset})%45000))"
+
+        # These ports are embedded into SLURM scripts before the jobs land on
+        # worker nodes. A plain random draw can assign the same port to many
+        # concurrent single-GPU jobs, and then vLLM fails with EADDRINUSE when
+        # two such jobs share a node. Keep a small per-user reservation file so
+        # independent submitter processes don't reuse ports in the same burst.
+        uid = os.getuid() if hasattr(os, "getuid") else "nouid"
+        lock_path = os.path.join(tempfile.gettempdir(), f"nemo_skills_ports_{uid}.lock")
+        state_path = os.path.join(tempfile.gettempdir(), f"nemo_skills_ports_{uid}.txt")
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+
+        reserved: set[int] = set(_ALLOCATED_RANDOM_PORTS)
+        with open(lock_path, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with open(state_path) as state:
+                    for line in state:
+                        line = line.strip()
+                        if line.isdigit():
+                            reserved.add(int(line))
+            except FileNotFoundError:
+                pass
+
+            for _ in range(10000):
+                port = random.randint(20000, 65000)
+                if port not in exclude and port not in reserved:
+                    reserved.add(port)
+                    _ALLOCATED_RANDOM_PORTS.add(port)
+                    with open(state_path, "w") as state:
+                        state.write("\n".join(str(p) for p in sorted(reserved)))
+                        state.write("\n")
+                    return port
+
+        raise RuntimeError("Unable to allocate a unique random port")
     else:
         raise ValueError(f"Strategy {strategy} not supported.")
 
@@ -232,7 +278,7 @@ def get_server_command(
     num_nodes: int,
     model_path: str,
     cluster_config: dict,
-    server_port: int,
+    server_port: int | str,
     server_args: str = "",
     server_entrypoint: str | None = None,
 ):
